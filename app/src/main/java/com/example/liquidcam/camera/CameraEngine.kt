@@ -13,7 +13,7 @@ import android.provider.MediaStore
 import android.util.Range
 import android.widget.Toast
 import androidx.annotation.OptIn
-import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2CameraFilter
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
@@ -45,9 +45,6 @@ class CameraEngine(private val context: Context) {
         detectAllBackLenses()
     }
 
-    /**
-     * Memindai kamera logis maupun fisik (termasuk sensor Ultrawide tersembunyi di Xiaomi/POCO)
-     */
     private fun detectAllBackLenses() {
         try {
             val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -60,30 +57,18 @@ class CameraEngine(private val context: Context) {
                     val minFocal = focals?.minOrNull() ?: 4.0f
                     lensFocalMap[id] = minFocal
 
-                    // Cek apakah kamera utama mendukung zoom < 1.0x secara native (Android 11+)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         val zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
                         if (zoomRange != null && zoomRange.lower <= 0.7f) {
                             supportsNativeRatioZoom = true
                         }
                     }
-
-                    // Pindai juga physicalCameraIds di dalam kamera logis
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        for (physId in chars.physicalCameraIds) {
-                            try {
-                                val physChars = manager.getCameraCharacteristics(physId)
-                                val physFocals = physChars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                                val physMin = physFocals?.minOrNull() ?: 4.0f
-                                lensFocalMap[physId] = physMin
-                            } catch (_: Exception) {}
-                        }
-                    }
                 }
             }
 
+            // Urutkan semua ID kamera belakang dari focal length terkecil (paling lebar)
             val sorted = lensFocalMap.toList().sortedBy { it.second }
-            if (sorted.size >= 2 && sorted[0].second < sorted[1].second * 0.82f) {
+            if (sorted.size >= 2 && sorted[0].second < sorted[1].second * 0.85f) {
                 ultraWideCameraId = sorted[0].first
                 wideCameraId = sorted[1].first
             } else if (sorted.isNotEmpty()) {
@@ -193,13 +178,18 @@ class CameraEngine(private val context: Context) {
                 .build()
             videoCapture = VideoCapture.withOutput(recorder)
 
+            // Gunakan Camera2CameraFilter tanpa LENS_FACING agar kamera fisik Ultrawide terpisah bisa dibuka
             val cameraSelector = if (!isFrontCamera && isCurrentlyUltraWide && ultraWideCameraId != null) {
                 CameraSelector.Builder()
-                    .addCameraFilter { cameras ->
-                        cameras.filter {
-                            Camera2CameraInfo.from(it).cameraId == ultraWideCameraId
-                        }.ifEmpty { cameras }
-                    }
+                    .addCameraFilter(Camera2CameraFilter { cameraInfos ->
+                        cameraInfos.filter { it.cameraId == ultraWideCameraId }.ifEmpty { cameraInfos }
+                    })
+                    .build()
+            } else if (!isFrontCamera && wideCameraId != null) {
+                CameraSelector.Builder()
+                    .addCameraFilter(Camera2CameraFilter { cameraInfos ->
+                        cameraInfos.filter { it.cameraId == wideCameraId }.ifEmpty { cameraInfos }
+                    })
                     .build()
             } else {
                 CameraSelector.Builder()
