@@ -235,7 +235,6 @@ fun CameraScreen() {
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Garis Grid 3x3 Halus
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val stroke = 0.8.dp.toPx()
                 val gridColor = Color.White.copy(alpha = 0.24f)
@@ -248,7 +247,6 @@ fun CameraScreen() {
                 drawLine(gridColor, Offset(0f, h * 2f / 3f), Offset(w, h * 2f / 3f), stroke)
             }
 
-            // Kotak Fokus Kuning + Slider Matahari Vertikal
             if (showFocusBox && focusPoint != null && !showControlSheet) {
                 val pt = focusPoint!!
                 val boxSizePx = with(density) { 78.dp.toPx() }
@@ -303,7 +301,7 @@ fun CameraScreen() {
             }
         }
 
-        // Tepi Transparan Blur Mewah Pembatas Atas & Bawah (Menggantikan Kotak Hitam Kaku)
+        // Tepi Transparan Blur Mewah Pembatas Atas & Bawah
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -336,7 +334,6 @@ fun CameraScreen() {
                 )
         )
 
-        // Lapisan Tap Area kosong untuk menutup menu Liquid Glass saat disentuh
         if (showControlSheet) {
             Box(
                 modifier = Modifier
@@ -712,7 +709,6 @@ fun CameraScreen() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Kiri: Bubble Galeri Google Photos
                     Box(
                         modifier = Modifier
                             .size(50.dp)
@@ -737,7 +733,6 @@ fun CameraScreen() {
                         )
                     }
 
-                    // Tengah: Tombol Shutter Liquid Glass Ring + Inti Putih/Merah
                     val shutterScale by animateFloatAsState(
                         targetValue = if (isRecording) 0.82f else 1.0f,
                         label = "shutter"
@@ -788,7 +783,6 @@ fun CameraScreen() {
                             }
                     )
 
-                    // Kanan: Bubble Putar Kamera
                     Box(
                         modifier = Modifier
                             .size(50.dp)
@@ -814,7 +808,6 @@ fun CameraScreen() {
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Kapsul Bubble Liquid Glass [ VIDEO | PHOTO ]
                 Row(
                     modifier = Modifier
                         .liquidBubble(cornerRadius = 50.dp)
