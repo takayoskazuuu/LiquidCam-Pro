@@ -33,7 +33,7 @@ class LivePhotoBuffer(private val context: Context) {
                     .prepareRecording(context, outputOptions)
                     .start(ContextCompat.getMainExecutor(context)) { event ->
                         if (event is VideoRecordEvent.Finalize) {
-                            if (!event.hasError() && tempFile.exists() && tempFile.length() > 1024) {
+                            if (!event.hasError() && tempFile.exists() && tempFile.length() > 2048) {
                                 lastCompletedClip?.delete()
                                 lastCompletedClip = tempFile
                             }
@@ -42,39 +42,51 @@ class LivePhotoBuffer(private val context: Context) {
                     }
 
                 activeRecording = rec
-                delay(2500) // Rekam klip 2.5 detik secara berputar
-                rec.stop()
+                delay(2200) // Durasi klip Live Photo standar 2.2 detik
+                try {
+                    rec.stop()
+                } catch (_: Exception) {}
                 withTimeoutOrNull(1500) { finalizedDeferred.await() }
             }
         }
     }
 
     /**
-     * Menyuntikkan klip video MP4 ke dalam byte JPEG menggunakan standar XMP Motion Photo
-     * agar langsung bisa diputar (ditahan) di Galeri Android layaknya Live Photo iPhone
+     * Menyuntikkan klip video MP4 ke dalam JPEG dengan Dual Metadata:
+     * 1. Google MotionPhoto V1 (GCamera:MotionPhoto) -> untuk Google Photos
+     * 2. Android/Xiaomi MicroVideo (GCamera:MicroVideo) -> untuk Galeri MIUI/HyperOS & TikTok Foto Live
      */
-    fun saveAsMotionPhoto(jpegBytes: ByteArray, fileName: String, onDone: (Boolean) -> Unit) {
+    fun saveAsMotionPhoto(jpegBytes: ByteArray, baseFileName: String, onDone: (Boolean) -> Unit) {
         scope.launch {
-            // Beri waktu 1 detik sesudah shutter ditekan lalu hentikan segmen aktif
-            delay(1000)
-            activeRecording?.stop()
-            delay(400)
+            delay(900) // Tangkap gerakan 0.9 detik sesudah tombol jepret ditekan
+            try {
+                activeRecording?.stop()
+            } catch (_: Exception) {}
+            delay(450) // Tunggu penulisan moov atom MP4 selesai sempurna
 
-            val videoFile = currentRecordingFile?.takeIf { it.exists() && it.length() > 1024 }
-                ?: lastCompletedClip?.takeIf { it.exists() && it.length() > 1024 }
+            val videoFile = currentRecordingFile?.takeIf { it.exists() && it.length() > 2048 }
+                ?: lastCompletedClip?.takeIf { it.exists() && it.length() > 2048 }
 
-            val finalBytes: ByteArray = if (videoFile != null) {
-                val videoBytes = videoFile.readBytes()
-                embedMp4IntoJpeg(jpegBytes, videoBytes)
+            val hasVideo = (videoFile != null)
+            val finalBytes: ByteArray = if (hasVideo) {
+                val videoBytes = videoFile!!.readBytes()
+                embedDualLivePhotoMetadata(jpegBytes, videoBytes)
             } else {
                 jpegBytes
             }
 
+            // Gunakan awalan MVIMG_ agar Galeri HP & TikTok otomatis mengenali sebagai Live Photo
+            val liveFileName = if (hasVideo) {
+                baseFileName.replace("IPCAM_", "MVIMG_")
+            } else {
+                baseFileName
+            }
+
             val contentValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, liveFileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/LiquidCam")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/Camera")
                 }
             }
 
@@ -90,12 +102,13 @@ class LivePhotoBuffer(private val context: Context) {
             }
 
             withContext(Dispatchers.Main) {
-                onDone(videoFile != null)
+                onDone(hasVideo)
             }
         }
     }
 
-    private fun embedMp4IntoJpeg(jpegBytes: ByteArray, videoBytes: ByteArray): ByteArray {
+    private fun embedDualLivePhotoMetadata(jpegBytes: ByteArray, videoBytes: ByteArray): ByteArray {
+        val videoSize = videoBytes.size
         val xmpHeader = "http://ns.adobe.com/xap/1.0/\u0000"
         val xmpXml = """
             <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -104,9 +117,15 @@ class LivePhotoBuffer(private val context: Context) {
                   xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
                   xmlns:Container="http://ns.google.com/photos/1.0/container/"
                   xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
+                  xmlns:MiCamera="http://ns.xiaomi.com/photos/1.0/camera/"
                   GCamera:MotionPhoto="1"
                   GCamera:MotionPhotoVersion="1"
-                  GCamera:MotionPhotoPresentationTimestampUs="1000000">
+                  GCamera:MotionPhotoPresentationTimestampUs="1000000"
+                  GCamera:MicroVideo="1"
+                  GCamera:MicroVideoVersion="1"
+                  GCamera:MicroVideoOffset="$videoSize"
+                  GCamera:MicroVideoPresentationTimestampUs="1000000"
+                  MiCamera:XMPMeta="true">
                   <Container:Directory>
                     <rdf:Seq>
                       <rdf:li rdf:parseType="Resource">
@@ -116,7 +135,7 @@ class LivePhotoBuffer(private val context: Context) {
                       <rdf:li rdf:parseType="Resource">
                         <Item:Mime>video/mp4</Item:Mime>
                         <Item:Semantic>MotionPhoto</Item:Semantic>
-                        <Item:Length>${videoBytes.size}</Item:Length>
+                        <Item:Length>$videoSize</Item:Length>
                       </rdf:li>
                     </rdf:Seq>
                   </Container:Directory>
@@ -139,7 +158,7 @@ class LivePhotoBuffer(private val context: Context) {
         out.write(payload)
         // Tulis sisa data gambar JPEG
         out.write(jpegBytes, 2, jpegBytes.size - 2)
-        // Tempelkan data video MP4 di akhir file JPEG
+        // Gabungkan data video MP4 di bagian akhir file
         out.write(videoBytes)
 
         return out.toByteArray()
