@@ -117,6 +117,7 @@ class CameraEngine(private val context: Context) {
                 )
             }
 
+            // Kunci FPS hanya saat mode VIDEO pada kamera belakang; biarkan kamera depan menyerap cahaya penuh
             if (isVideoMode && !isFrontCamera) {
                 val minFps = if (videoFps >= 60) 60 else 30
                 extPreview.setCaptureRequestOption(
@@ -131,6 +132,10 @@ class CameraEngine(private val context: Context) {
                 extPreview.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AWB_MODE,
                     CaptureRequest.CONTROL_AWB_MODE_AUTO
+                )
+                extPreview.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_MODE,
+                    CaptureRequest.CONTROL_AE_MODE_ON
                 )
             }
 
@@ -211,6 +216,7 @@ class CameraEngine(private val context: Context) {
                 cameraControl = camera.cameraControl
                 cameraInfo = camera.cameraInfo
 
+                // Terapkan eksposur cerah otomatis (lebih tinggi pada kamera depan agar wajah terang & jelas)
                 setExposure(exposureIndex, isFrontCamera)
 
                 if (isVideoMode && flashMode == ImageCapture.FLASH_MODE_ON) {
@@ -259,7 +265,8 @@ class CameraEngine(private val context: Context) {
 
     fun setExposure(index: Int, isFrontCamera: Boolean = false) {
         val range = cameraInfo?.exposureState?.exposureCompensationRange ?: return
-        val baseBoost = if (isFrontCamera) 3 else 2
+        // Kamera depan diberi boost +4 EV agar tidak gelap; kamera belakang +2 EV
+        val baseBoost = if (isFrontCamera) 4 else 2
         val target = (index + baseBoost).coerceIn(range.lower, range.upper)
         cameraControl?.setExposureCompensationIndex(target)
     }
@@ -282,7 +289,7 @@ class CameraEngine(private val context: Context) {
                     image.close()
 
                     val jpegStream = ByteArrayOutputStream()
-                    gradedBitmap.compress(Bitmap.CompressFormat.JPEG, 98, jpegStream)
+                    gradedBitmap.compress(Bitmap.CompressFormat.JPEG, 99, jpegStream)
                     val jpegBytes = jpegStream.toByteArray()
 
                     if (isLivePhotoOn) {
@@ -291,14 +298,14 @@ class CameraEngine(private val context: Context) {
                             onSaved()
                             Toast.makeText(
                                 context,
-                                if (hasMotion) "Live Photo Tersimpan" else "Foto HD Tersimpan",
+                                if (hasMotion) "Live Photo HD Cerah Tersimpan" else "Foto HD Cerah Tersimpan",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
                     } else {
                         saveStandardJpeg(jpegBytes, baseName)
                         onSaved()
-                        Toast.makeText(context, "Foto HD Tersimpan", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Foto HD Cerah Tersimpan", Toast.LENGTH_SHORT).show()
                     }
                 }
 
