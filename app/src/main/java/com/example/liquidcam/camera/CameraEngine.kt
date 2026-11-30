@@ -5,12 +5,15 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Range
 import android.widget.Toast
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
@@ -22,6 +25,7 @@ import androidx.lifecycle.LifecycleOwner
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class CameraEngine(private val context: Context) {
 
@@ -32,11 +36,53 @@ class CameraEngine(private val context: Context) {
     private var activeRecording: Recording? = null
     val livePhotoBuffer = LivePhotoBuffer(context)
 
+    private var wideCameraId: String? = null
+    private var ultraWideCameraId: String? = null
+    private var isCurrentlyUltraWide: Boolean = false
+
+    init {
+        detectBackLenses()
+    }
+
+    /**
+     * Memindai seluruh lensa fisik belakang untuk menemukan lensa Utama (1x) dan Ultrawide (0.5x/0.6x)
+     */
+    private fun detectBackLenses() {
+        try {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val backLenses = mutableListOf<Pair<String, Float>>()
+
+            for (id in manager.cameraIdList) {
+                val chars = manager.getCameraCharacteristics(id)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                if (facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    val minFocal = focalLengths?.minOrNull() ?: 4.0f
+                    backLenses.add(id to minFocal)
+                }
+            }
+
+            // Urutkan berdasarkan focal length terkecil (paling lebar)
+            val sorted = backLenses.sortedBy { it.second }
+            if (sorted.size >= 2 && sorted[0].second < sorted[1].second * 0.8f) {
+                ultraWideCameraId = sorted[0].first
+                wideCameraId = sorted[1].first
+            } else if (sorted.isNotEmpty()) {
+                wideCameraId = sorted[0].first
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    fun hasPhysicalUltraWide(): Boolean = ultraWideCameraId != null
+
     @OptIn(ExperimentalCamera2Interop::class)
     fun startCamera(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
         lensFacing: Int = CameraSelector.LENS_FACING_BACK,
+        useUltraWide: Boolean = false,
         isLivePhotoEnabled: Boolean = true,
         isVideoMode: Boolean = false,
         videoResolution: String = "2K",
@@ -45,6 +91,7 @@ class CameraEngine(private val context: Context) {
         exposureIndex: Int = 0
     ) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        isCurrentlyUltraWide = useUltraWide && (lensFacing == CameraSelector.LENS_FACING_BACK)
 
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
@@ -53,7 +100,6 @@ class CameraEngine(private val context: Context) {
             val previewBuilder = Preview.Builder()
             val extPreview = Camera2Interop.Extender(previewBuilder)
 
-            // Stabilizer Optik & Elektronik
             if (!isFrontCamera) {
                 extPreview.setCaptureRequestOption(
                     CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
@@ -65,7 +111,6 @@ class CameraEngine(private val context: Context) {
                 )
             }
 
-            // Kunci 120fps hanya di mode VIDEO; biarkan mode FOTO menyerap cahaya maksimal
             if (isVideoMode && !isFrontCamera) {
                 val minFps = if (videoFps >= 60) 60 else 30
                 extPreview.setCaptureRequestOption(
@@ -87,7 +132,6 @@ class CameraEngine(private val context: Context) {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
 
-            // ImageCapture HD Super Jernih & Tajam
             val imageBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(flashMode)
@@ -103,10 +147,6 @@ class CameraEngine(private val context: Context) {
             extImage.setCaptureRequestOption(
                 CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
                 CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
-            )
-            extImage.setCaptureRequestOption(
-                CaptureRequest.SHADING_MODE,
-                CaptureRequest.SHADING_MODE_HIGH_QUALITY
             )
             imageCapture = imageBuilder.build()
 
@@ -131,9 +171,28 @@ class CameraEngine(private val context: Context) {
                 .build()
             videoCapture = VideoCapture.withOutput(recorder)
 
-            val cameraSelector = CameraSelector.Builder()
-                .requireLensFacing(lensFacing)
-                .build()
+            // Pilih lensa spesifik (Ultrawide ID jika user memilih 0.5x/0.6x)
+            val cameraSelector = if (!isFrontCamera && isCurrentlyUltraWide && ultraWideCameraId != null) {
+                CameraSelector.Builder()
+                    .addCameraFilter { cameras ->
+                        cameras.filter {
+                            Camera2CameraInfo.from(it).cameraId == ultraWideCameraId
+                        }.ifEmpty { cameras }
+                    }
+                    .build()
+            } else if (!isFrontCamera && wideCameraId != null) {
+                CameraSelector.Builder()
+                    .addCameraFilter { cameras ->
+                        cameras.filter {
+                            Camera2CameraInfo.from(it).cameraId == wideCameraId
+                        }.ifEmpty { cameras }
+                    }
+                    .build()
+            } else {
+                CameraSelector.Builder()
+                    .requireLensFacing(lensFacing)
+                    .build()
+            }
 
             try {
                 cameraProvider.unbindAll()
@@ -147,15 +206,8 @@ class CameraEngine(private val context: Context) {
                 cameraControl = camera.cameraControl
                 cameraInfo = camera.cameraInfo
 
-                // Auto Bright Boost: Tambah +2 EV secara default agar tampilan & hasil foto selalu cerah
-                val evState = camera.cameraInfo.exposureState
-                val baseBoost = if (isFrontCamera) 3 else 2
-                val targetEv = if (exposureIndex == 0) baseBoost else (exposureIndex + baseBoost)
-                val clampedEv = targetEv.coerceIn(
-                    evState.exposureCompensationRange.lower,
-                    evState.exposureCompensationRange.upper
-                )
-                cameraControl?.setExposureCompensationIndex(clampedEv)
+                // Terapkan kecerahan default cerah ala iPhone
+                setExposure(exposureIndex, isFrontCamera)
 
                 if (isVideoMode && flashMode == ImageCapture.FLASH_MODE_ON) {
                     cameraControl?.enableTorch(true)
@@ -174,18 +226,40 @@ class CameraEngine(private val context: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
 
-    fun getMinZoom(): Float = cameraInfo?.zoomState?.value?.minZoomRatio ?: 0.6f
-    fun getMaxZoom(): Float = cameraInfo?.zoomState?.value?.maxZoomRatio ?: 10.0f
-
-    fun setSmoothZoom(zoomRatio: Float) {
-        val clamped = zoomRatio.coerceIn(getMinZoom(), getMaxZoom())
-        cameraControl?.setZoomRatio(clamped)
+    /**
+     * Fokus sentuh (Tap-to-Focus) & kunci titik cahaya (AE Metering) persis seperti kotak kuning iPhone
+     */
+    fun focusAndMeterAt(previewView: PreviewView, x: Float, y: Float) {
+        val factory = previewView.meteringPointFactory
+        val point = factory.createPoint(x, y)
+        val action = FocusMeteringAction.Builder(
+            point,
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        )
+            .setAutoCancelDuration(5, TimeUnit.SECONDS)
+            .build()
+        cameraControl?.startFocusAndMetering(action)
     }
 
-    fun setExposure(index: Int) {
+    fun setSmoothZoom(zoomRatio: Float) {
+        val info = cameraInfo ?: return
+        val minZ = info.zoomState.value?.minZoomRatio ?: 1.0f
+        val maxZ = info.zoomState.value?.maxZoomRatio ?: 10.0f
+
+        // Jika memakai lensa fisik Ultrawide terpisah, rasio 0.5x-0.9x dipetakan ke 1.0x-1.8x di sensor ultrawide
+        val mappedZoom = if (isCurrentlyUltraWide && zoomRatio < 1.0f) {
+            (zoomRatio / 0.5f).coerceIn(minZ, maxZ)
+        } else {
+            zoomRatio.coerceIn(minZ, maxZ)
+        }
+        cameraControl?.setZoomRatio(mappedZoom)
+    }
+
+    fun setExposure(index: Int, isFrontCamera: Boolean = false) {
         val range = cameraInfo?.exposureState?.exposureCompensationRange ?: return
-        val boosted = (index + 2).coerceIn(range.lower, range.upper)
-        cameraControl?.setExposureCompensationIndex(boosted)
+        val baseBoost = if (isFrontCamera) 3 else 2
+        val target = (index + baseBoost).coerceIn(range.lower, range.upper)
+        cameraControl?.setExposureCompensationIndex(target)
     }
 
     fun takePhotoWithGrading(
@@ -202,7 +276,6 @@ class CameraEngine(private val context: Context) {
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
                     val bitmap = imageProxyToBitmap(image, isFrontCamera)
-                    // Terapkan Smart HDR Shadow Lift & Color Grading iPhone (berlaku untuk Foto biasa & Live Photo)
                     val gradedBitmap = ColorGradingProcessor.applyIphoneTone(bitmap, filterType)
                     image.close()
 
@@ -216,14 +289,14 @@ class CameraEngine(private val context: Context) {
                             onSaved()
                             Toast.makeText(
                                 context,
-                                if (hasMotion) "Live Photo HD Cerah Tersimpan" else "Foto HD Cerah Tersimpan",
+                                if (hasMotion) "Live Photo Tersimpan" else "Foto HD Tersimpan",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
                     } else {
                         saveStandardJpeg(jpegBytes, baseName)
                         onSaved()
-                        Toast.makeText(context, "Foto HD Cerah Tersimpan", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Foto HD Tersimpan", Toast.LENGTH_SHORT).show()
                     }
                 }
 
