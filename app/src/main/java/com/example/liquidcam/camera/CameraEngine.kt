@@ -38,36 +38,48 @@ class CameraEngine(private val context: Context) {
         previewView: PreviewView,
         lensFacing: Int = CameraSelector.LENS_FACING_BACK,
         isLivePhotoEnabled: Boolean = true,
-        isVideoMode: Boolean = false
+        isVideoMode: Boolean = false,
+        videoResolution: String = "2K", // "HD" | "2K"
+        videoFps: Int = 60,              // 30 | 60 | 120
+        flashMode: Int = ImageCapture.FLASH_MODE_AUTO,
+        exposureIndex: Int = 0
     ) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
 
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
+            val isFrontCamera = (lensFacing == CameraSelector.LENS_FACING_FRONT)
 
             val previewBuilder = Preview.Builder()
             val extPreview = Camera2Interop.Extender(previewBuilder)
 
-            // Stabilizer Optik & Elektronik selalu aktif
-            extPreview.setCaptureRequestOption(
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-            )
-            extPreview.setCaptureRequestOption(
-                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-            )
+            // Stabilizer Optik & Elektronik aktif pada kamera belakang
+            if (!isFrontCamera) {
+                extPreview.setCaptureRequestOption(
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                )
+                extPreview.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                )
+            }
 
-            // 120fps HANYA dikunci di mode VIDEO agar mode FOTO tidak gelap/berbintik di dalam ruangan
-            if (isVideoMode) {
+            // Pengaturan FPS: Kamera depan dibebaskan agar selalu cerah di dalam ruangan
+            if (isVideoMode && !isFrontCamera) {
+                val minFps = if (videoFps >= 60) 60 else 30
                 extPreview.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                    Range(60, 120)
+                    Range(minFps, videoFps)
                 )
             } else {
                 extPreview.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AF_MODE,
                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                )
+                extPreview.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AWB_MODE,
+                    CaptureRequest.CONTROL_AWB_MODE_AUTO
                 )
             }
 
@@ -78,6 +90,7 @@ class CameraEngine(private val context: Context) {
             // ImageCapture HD dengan Noise Reduction & Edge Sharpening maksimal
             val imageBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setFlashMode(flashMode)
             val extImage = Camera2Interop.Extender(imageBuilder)
             extImage.setCaptureRequestOption(
                 CaptureRequest.EDGE_MODE,
@@ -89,12 +102,19 @@ class CameraEngine(private val context: Context) {
             )
             imageCapture = imageBuilder.build()
 
-            // VideoCapture: gunakan HD (720p) untuk buffer Live Photo agar ringan, UHD/FHD untuk Video utama
+            // VideoCapture sesuai pilihan resolusi user
             val qualitySelector = if (isVideoMode) {
-                QualitySelector.fromOrderedList(
-                    listOf(Quality.UHD, Quality.FHD, Quality.HD),
-                    FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)
-                )
+                if (videoResolution == "2K") {
+                    QualitySelector.fromOrderedList(
+                        listOf(Quality.UHD, Quality.FHD, Quality.HD),
+                        FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)
+                    )
+                } else {
+                    QualitySelector.fromOrderedList(
+                        listOf(Quality.FHD, Quality.HD),
+                        FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
+                    )
+                }
             } else {
                 QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
             }
@@ -120,6 +140,22 @@ class CameraEngine(private val context: Context) {
                 cameraControl = camera.cameraControl
                 cameraInfo = camera.cameraInfo
 
+                // Perbaikan Kamera Depan: otomatis tambah kecerahan (+2 EV) jika user belum geser EV
+                val evState = camera.cameraInfo.exposureState
+                val targetEv = if (isFrontCamera && exposureIndex == 0) 2 else exposureIndex
+                val clampedEv = targetEv.coerceIn(
+                    evState.exposureCompensationRange.lower,
+                    evState.exposureCompensationRange.upper
+                )
+                cameraControl?.setExposureCompensationIndex(clampedEv)
+
+                // Nyalakan torch jika mode video & flash ON
+                if (isVideoMode && flashMode == ImageCapture.FLASH_MODE_ON) {
+                    cameraControl?.enableTorch(true)
+                } else {
+                    cameraControl?.enableTorch(false)
+                }
+
                 if (!isVideoMode && isLivePhotoEnabled) {
                     livePhotoBuffer.startBuffering(videoCapture)
                 } else {
@@ -131,13 +167,25 @@ class CameraEngine(private val context: Context) {
         }, ContextCompat.getMainExecutor(context))
     }
 
+    fun getMinZoom(): Float = cameraInfo?.zoomState?.value?.minZoomRatio ?: 0.6f
+    fun getMaxZoom(): Float = cameraInfo?.zoomState?.value?.maxZoomRatio ?: 10.0f
+
     fun setSmoothZoom(zoomRatio: Float) {
-        val minZoom = cameraInfo?.zoomState?.value?.minZoomRatio ?: 1.0f
-        val maxZoom = cameraInfo?.zoomState?.value?.maxZoomRatio ?: 8.0f
-        cameraControl?.setZoomRatio(zoomRatio.coerceIn(minZoom, maxZoom))
+        val clamped = zoomRatio.coerceIn(getMinZoom(), getMaxZoom())
+        cameraControl?.setZoomRatio(clamped)
     }
 
-    fun takePhotoWithGrading(isLivePhotoOn: Boolean, onSaved: () -> Unit) {
+    fun setExposure(index: Int) {
+        val range = cameraInfo?.exposureState?.exposureCompensationRange ?: return
+        cameraControl?.setExposureCompensationIndex(index.coerceIn(range.lower, range.upper))
+    }
+
+    fun takePhotoWithGrading(
+        isLivePhotoOn: Boolean,
+        isFrontCamera: Boolean,
+        filterType: String,
+        onSaved: () -> Unit
+    ) {
         val imageCapture = imageCapture ?: return
         val baseName = "IPCAM_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}"
 
@@ -145,7 +193,7 @@ class CameraEngine(private val context: Context) {
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
-                    val bitmap = imageProxyToBitmap(image)
+                    val bitmap = imageProxyToBitmap(image, isFrontCamera)
                     val gradedBitmap = ColorGradingProcessor.applyIphoneTone(bitmap)
                     image.close()
 
@@ -159,7 +207,7 @@ class CameraEngine(private val context: Context) {
                             onSaved()
                             Toast.makeText(
                                 context,
-                                if (hasMotion) "Live Photo Tersimpan (Tahan di Galeri)" else "Foto HD Tersimpan",
+                                if (hasMotion) "Live Photo Tersimpan" else "Foto HD Tersimpan",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -191,13 +239,16 @@ class CameraEngine(private val context: Context) {
         }
     }
 
-    private fun imageProxyToBitmap(image: ImageProxy): Bitmap {
+    private fun imageProxyToBitmap(image: ImageProxy, mirrorHorizontal: Boolean): Bitmap {
         val buffer = image.planes[0].buffer
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
         val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         val matrix = Matrix().apply {
             postRotate(image.imageInfo.rotationDegrees.toFloat())
+            if (mirrorHorizontal) {
+                postScale(-1f, 1f, rawBitmap.width / 2f, rawBitmap.height / 2f)
+            }
         }
         return Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
     }
@@ -236,7 +287,7 @@ class CameraEngine(private val context: Context) {
                     onStateChanged(true)
                 } else if (recordEvent is VideoRecordEvent.Finalize) {
                     onStateChanged(false)
-                    Toast.makeText(context, "Video 2K Stabil Tersimpan", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Video Stabil Tersimpan", Toast.LENGTH_SHORT).show()
                 }
             }
     }
