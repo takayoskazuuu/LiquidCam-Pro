@@ -16,6 +16,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -32,12 +34,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -46,49 +54,82 @@ import com.example.liquidcam.ui.theme.liquidGlass
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun CameraScreen() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current
     val cameraEngine = remember { CameraEngine(context) }
     val coroutineScope = rememberCoroutineScope()
 
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
-    var currentMode by remember { mutableStateOf("FOTO") } // FOTO | VIDEO
+    var currentMode by remember { mutableStateOf("PHOTO") } // VIDEO | PHOTO
     var isLivePhotoOn by remember { mutableStateOf(true) }
     var isRecording by remember { mutableStateOf(false) }
 
-    // Zoom Super Smooth (0.6x sampai 10x)
+    // Zoom & Lensa Ultrawide (0.5x - 10x)
     var targetZoom by remember { mutableFloatStateOf(1.0f) }
+    var showZoomWheel by remember { mutableStateOf(false) }
+    var zoomHideTrigger by remember { mutableIntStateOf(0) }
+
+    val useUltraWide = (targetZoom < 0.95f && lensFacing == CameraSelector.LENS_FACING_BACK)
+
     val smoothZoom by animateFloatAsState(
         targetValue = targetZoom,
-        animationSpec = spring(dampingRatio = 0.95f, stiffness = 220f),
-        label = "ultraSmoothZoom"
+        animationSpec = spring(dampingRatio = 0.92f, stiffness = 240f),
+        label = "smoothZoom120Hz"
     )
+
+    // Tap-to-Focus Kuning + Slider Matahari Vertikal (Seperti Gambar Referensi)
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var showFocusBox by remember { mutableStateOf(false) }
+    var focusHideTrigger by remember { mutableIntStateOf(0) }
+    var sunOffsetY by remember { mutableFloatStateOf(0f) } // -120f (terang) s/d +120f (gelap)
 
     // Pengaturan iPhone Style
     var aspectRatioMode by remember { mutableStateOf("3:4") } // 1:1 | 3:4 | 9:16 | FULL
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
-    var timerSeconds by remember { mutableIntStateOf(0) } // 0 | 3 | 10
+    var timerSeconds by remember { mutableIntStateOf(0) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
     var exposureValue by remember { mutableIntStateOf(0) } // -4 s/d +4
     var selectedFilter by remember { mutableStateOf("ASLI") }
 
     // Resolusi & FPS Video
-    var videoRes by remember { mutableStateOf("2K") }     // HD | 2K
-    var videoFps by remember { mutableIntStateOf(60) }      // 30 | 60 | 120
+    var videoRes by remember { mutableStateOf("2K") }
+    var videoFps by remember { mutableIntStateOf(60) }
 
-    // Kontrol Panel Liquid Glass Sheet
+    // Bottom Sheet Liquid Glass
     var showControlSheet by remember { mutableStateOf(false) }
-    var activeSubControl by remember { mutableStateOf("NONE") } // NONE | ASPEK | TIMER | EKSPOSUR | FILTER
+    var activeSubControl by remember { mutableStateOf("NONE") }
+
+    // Sembunyikan roda zoom melengkung otomatis 2.2 detik setelah selesai digeser
+    LaunchedEffect(zoomHideTrigger) {
+        if (zoomHideTrigger > 0) {
+            showZoomWheel = true
+            delay(2200)
+            showZoomWheel = false
+        }
+    }
+
+    // Sembunyikan kotak fokus kuning otomatis 4.5 detik setelah disentuh
+    LaunchedEffect(focusHideTrigger) {
+        if (focusHideTrigger > 0) {
+            showFocusBox = true
+            delay(4500)
+            showFocusBox = false
+        }
+    }
 
     LaunchedEffect(smoothZoom) {
         cameraEngine.setSmoothZoom(smoothZoom)
     }
 
-    LaunchedEffect(exposureValue) {
-        cameraEngine.setExposure(exposureValue)
+    LaunchedEffect(exposureValue, lensFacing) {
+        cameraEngine.setExposure(exposureValue, lensFacing == CameraSelector.LENS_FACING_FRONT)
     }
 
     val previewView = remember {
@@ -98,12 +139,14 @@ fun CameraScreen() {
         }
     }
 
-    LaunchedEffect(lensFacing, isLivePhotoOn, currentMode, videoRes, videoFps, flashMode) {
+    // Re-bind kamera saat pindah lensa (termasuk 0.5x Ultrawide), mode, resolusi, atau flash
+    LaunchedEffect(lensFacing, useUltraWide, isLivePhotoOn, currentMode, videoRes, videoFps, flashMode) {
         cameraEngine.startCamera(
             lifecycleOwner = lifecycleOwner,
             previewView = previewView,
             lensFacing = lensFacing,
-            isLivePhotoEnabled = (currentMode == "FOTO" && isLivePhotoOn),
+            useUltraWide = useUltraWide,
+            isLivePhotoEnabled = (currentMode == "PHOTO" && isLivePhotoOn),
             isVideoMode = (currentMode == "VIDEO"),
             videoResolution = videoRes,
             videoFps = videoFps,
@@ -112,7 +155,6 @@ fun CameraScreen() {
         )
     }
 
-    // Modifier rasio layar dinamis (1:1, 3:4, 9:16, FULL)
     val viewfinderModifier = when (aspectRatioMode) {
         "1:1" -> Modifier
             .fillMaxWidth()
@@ -132,25 +174,47 @@ fun CameraScreen() {
             .background(Color.Black)
             .pointerInput(Unit) {
                 detectTransformGestures { _, _, zoomChange, _ ->
-                    // Interpolasi logaritmik agar pinch-to-zoom super halus
+                    val minZ = if (lensFacing == CameraSelector.LENS_FACING_BACK) 0.5f else 1.0f
                     val delta = (zoomChange - 1f) * 0.85f + 1f
-                    targetZoom = (targetZoom * delta).coerceIn(0.6f, 10.0f)
+                    targetZoom = (targetZoom * delta).coerceIn(minZ, 10.0f)
+                    zoomHideTrigger++
                 }
             }
     ) {
-        // 1. Viewfinder dengan Aspek Rasio Pilihan + Garis Grid 3x3
+        // 1. Viewfinder Kamera + Grid 3x3 + Tap-to-Focus & Sun Exposure Drag
         Box(
-            modifier = viewfinderModifier.align(Alignment.Center)
+            modifier = viewfinderModifier
+                .align(Alignment.Center)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        focusPoint = offset
+                        sunOffsetY = 0f
+                        focusHideTrigger++
+                        cameraEngine.focusAndMeterAt(previewView, offset.x, offset.y)
+                    }
+                }
+                .pointerInput(showFocusBox) {
+                    if (showFocusBox) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            focusHideTrigger++
+                            // Geser ke atas = lebih terang (+EV), ke bawah = lebih gelap (-EV)
+                            sunOffsetY = (sunOffsetY + dragAmount.y).coerceIn(-130f, 130f)
+                            val mappedEv = ((-sunOffsetY / 130f) * 4f).roundToInt()
+                            exposureValue = mappedEv
+                        }
+                    }
+                }
         ) {
             AndroidView(
                 factory = { previewView },
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Garis Grid 3x3 tipis khas iPhone
+            // Garis Grid 3x3 Tipis Khas iPhone
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stroke = 1.dp.toPx()
-                val gridColor = Color.White.copy(alpha = 0.28f)
+                val stroke = 0.8.dp.toPx()
+                val gridColor = Color.White.copy(alpha = 0.30f)
                 val w = size.width
                 val h = size.height
 
@@ -159,9 +223,73 @@ fun CameraScreen() {
                 drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), stroke)
                 drawLine(gridColor, Offset(0f, h * 2f / 3f), Offset(w, h * 2f / 3f), stroke)
             }
+
+            // KOTAK FOKUS KUNING + GARIS VERTIKAL MATAHARI (100% Seperti Gambar Referensi)
+            if (showFocusBox && focusPoint != null) {
+                val pt = focusPoint!!
+                val boxSizePx = with(density) { 78.dp.toPx() }
+                val sunTrackOffset = with(density) { 18.dp.toPx() }
+
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (pt.x - boxSizePx / 2f).roundToInt(),
+                                (pt.y - boxSizePx / 2f - 40f).roundToInt()
+                            )
+                        }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Kotak Kuning dengan 4 Tick Tepi + Garis Silang Samping
+                        Canvas(modifier = Modifier.size(78.dp)) {
+                            val yellow = Color(0xFFFFD60A)
+                            val strokeW = 1.4.dp.toPx()
+                            val tickLen = 6.dp.toPx()
+
+                            // Kotak luar
+                            drawRect(
+                                color = yellow,
+                                style = Stroke(width = strokeW)
+                            )
+                            // 4 garis kecil di tengah tiap sisi kotak
+                            drawLine(yellow, Offset(size.width / 2f, 0f), Offset(size.width / 2f, tickLen), strokeW)
+                            drawLine(yellow, Offset(size.width / 2f, size.height - tickLen), Offset(size.width / 2f, size.height), strokeW)
+                            drawLine(yellow, Offset(0f, size.height / 2f), Offset(tickLen, size.height / 2f), strokeW)
+                            drawLine(yellow, Offset(size.width - tickLen, size.height / 2f), Offset(size.width, size.height / 2f), strokeW)
+                        }
+
+                        Spacer(modifier = Modifier.width(12.dp))
+
+                        // Jalur Vertikal + Ikon Matahari Kuning
+                        Box(
+                            modifier = Modifier
+                                .height(130.dp)
+                                .width(26.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            // Garis vertikal tipis kuning
+                            Box(
+                                modifier = Modifier
+                                    .width(1.2.dp)
+                                    .fillMaxHeight()
+                                    .background(Color(0xFFFFD60A).copy(alpha = 0.75f))
+                            )
+                            // Ikon Matahari yang bergerak naik-turun saat layar digeser
+                            Icon(
+                                imageVector = Icons.Rounded.WbSunny,
+                                contentDescription = "Exposure",
+                                tint = Color(0xFFFFD60A),
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .offset { IntOffset(0, (sunOffsetY * 0.42f).roundToInt()) }
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        // Angka Hitung Mundur Timer di Tengah Layar
+        // Angka Hitung Mundur Timer
         if (countdownRemaining > 0) {
             Text(
                 text = "$countdownRemaining",
@@ -172,7 +300,7 @@ fun CameraScreen() {
             )
         }
 
-        // 2. Top Bar Khas iPhone
+        // 2. Top Bar Liquid Glass Style iPhone
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -182,7 +310,7 @@ fun CameraScreen() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Ikon Kilat (Flash)
+            // Tombol Kilat / Flash
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -209,13 +337,12 @@ fun CameraScreen() {
                 )
             }
 
-            // Tengah: HANYA tampilkan Live Photo saat mode FOTO, atau Pilihan Resolusi/FPS saat mode VIDEO
-            if (currentMode == "FOTO") {
+            // Tengah: HANYA tampilkan Live Photo saat mode PHOTO, atau Pemilih Resolusi/FPS saat VIDEO
+            if (currentMode == "PHOTO") {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Ikon Live Photo
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -232,7 +359,6 @@ fun CameraScreen() {
                         )
                     }
 
-                    // Indikator EV saat ini
                     Text(
                         text = String.format(Locale.US, "%+.1f EV", exposureValue * 0.5f),
                         color = if (exposureValue != 0) Color(0xFFFFD60A) else Color.White,
@@ -249,7 +375,7 @@ fun CameraScreen() {
                     )
                 }
             } else {
-                // Mode VIDEO: Tombol Live Photo HILANG, diganti pemilih Resolusi & FPS seperti IP
+                // Mode VIDEO: Tombol Live Photo hilang, diganti pil Resolusi & FPS
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
@@ -286,7 +412,7 @@ fun CameraScreen() {
                 }
             }
 
-            // Tombol Titik Tiga (...) untuk membuka Panel Kontrol Liquid Glass
+            // Tombol Titik Tiga (...) Liquid Glass Menu
             Box(
                 modifier = Modifier
                     .size(34.dp)
@@ -307,61 +433,157 @@ fun CameraScreen() {
             }
         }
 
-        // 3. Area Bawah (Zoom Pill, Bottom Sheet Liquid Glass, Mode & Shutter)
+        // 3. Kontrol Bawah (Roda Zoom Melengkung + Pill Zoom + Liquid Glass Sheet + Shutter)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 18.dp),
+                .padding(bottom = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Pill Zoom Mulus (0.6x, 1x, 2x, 3x, 5x)
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // RODA DIAL ZOOM MELENGKUNG (ARC ZOOM WHEEL SEPERTI GAMBAR 2)
+            AnimatedVisibility(
+                visible = showZoomWheel && lensFacing == CameraSelector.LENS_FACING_BACK,
+                enter = fadeIn() + slideInVertically { it / 3 },
+                exit = fadeOut() + slideOutVertically { it / 3 }
             ) {
-                listOf(0.6f, 1.0f, 2.0f, 3.0f, 5.0f).forEach { zoomLevel ->
-                    val isSelected = kotlin.math.abs(targetZoom - zoomLevel) < 0.25f
-                    Box(
-                        modifier = Modifier
-                            .size(if (isSelected) 36.dp else 30.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isSelected) Color.Black.copy(alpha = 0.75f)
-                                else Color.Transparent
-                            )
-                            .border(
-                                width = if (isSelected) 1.dp else 0.dp,
-                                color = if (isSelected) Color(0xFFFFD60A) else Color.Transparent,
-                                shape = CircleShape
-                            )
-                            .clickable { targetZoom = zoomLevel },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val labelText = if (isSelected) {
-                            String.format(Locale.US, "%.1fx", targetZoom)
-                        } else if (zoomLevel < 1.0f) {
-                            "0,6"
-                        } else {
-                            "${zoomLevel.toInt()}"
-                        }
-                        Text(
-                            text = labelText,
-                            color = if (isSelected) Color(0xFFFFD60A) else Color.White,
-                            fontSize = if (isSelected) 11.sp else 10.sp,
-                            fontWeight = FontWeight.Bold
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(92.dp)
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                zoomHideTrigger++
+                                // Geser jari ke kiri/kanan pada roda lengkung untuk zoom super mulus
+                                val step = -dragAmount.x * 0.015f
+                                targetZoom = (targetZoom + step).coerceIn(0.5f, 10.0f)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val centerX = size.width / 2f
+                        val radius = size.width * 0.68f
+                        val centerY = radius + 16.dp.toPx()
+
+                        // Latar busur kaca transparan melengkung
+                        drawArc(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.62f),
+                                    Color.Black.copy(alpha = 0.25f)
+                                )
+                            ),
+                            startAngle = 225f,
+                            sweepAngle = 90f,
+                            useCenter = true,
+                            topLeft = Offset(centerX - radius, centerY - radius),
+                            size = Size(radius * 2, radius * 2)
                         )
+
+                        // Garis skala tick melengkung
+                        for (i in -18..18) {
+                            val angleDeg = 270f + (i * 2.2f)
+                            val angleRad = Math.toRadians(angleDeg.toDouble())
+                            val isMajor = (i % 6 == 0)
+                            val innerR = radius - (if (isMajor) 18.dp.toPx() else 12.dp.toPx())
+                            val outerR = radius - 4.dp.toPx()
+
+                            val start = Offset(
+                                centerX + (innerR * cos(angleRad)).toFloat(),
+                                centerY + (innerR * sin(angleRad)).toFloat()
+                            )
+                            val end = Offset(
+                                centerX + (outerR * cos(angleRad)).toFloat(),
+                                centerY + (outerR * sin(angleRad)).toFloat()
+                            )
+                            drawLine(
+                                color = if (i == 0) Color(0xFFFFD60A) else Color.White.copy(alpha = if (isMajor) 0.85f else 0.35f),
+                                start = start,
+                                end = end,
+                                strokeWidth = if (i == 0) 2.5.dp.toPx() else 1.2.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+
+                    // Angka Zoom Kuning Aktif di Tengah Roda Lengkung
+                    Text(
+                        text = String.format(Locale.US, "%.1fx", targetZoom),
+                        color = Color(0xFFFFD60A),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 18.dp)
+                    )
+                }
+            }
+
+            // Pill Zoom Cepat (0.5, 1x, 2, 5) - Tekan & Geser untuk memunculkan roda lengkung
+            if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                zoomHideTrigger++
+                                targetZoom = (targetZoom - dragAmount.x * 0.015f).coerceIn(0.5f, 10.0f)
+                            }
+                        },
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(0.5f, 1.0f, 2.0f, 5.0f).forEach { zoomLevel ->
+                        val isSelected = when (zoomLevel) {
+                            0.5f -> targetZoom < 0.95f
+                            1.0f -> targetZoom in 0.95f..1.75f
+                            2.0f -> targetZoom in 1.76f..3.8f
+                            else -> targetZoom > 3.8f
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(if (isSelected) 36.dp else 30.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) Color.Black.copy(alpha = 0.78f)
+                                    else Color.Transparent
+                                )
+                                .border(
+                                    width = if (isSelected) 1.dp else 0.dp,
+                                    color = if (isSelected) Color(0xFFFFD60A) else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    targetZoom = zoomLevel
+                                    zoomHideTrigger++
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val labelText = if (isSelected) {
+                                String.format(Locale.US, "%.1fx", targetZoom)
+                            } else if (zoomLevel < 1.0f) {
+                                "0.5"
+                            } else {
+                                "${zoomLevel.toInt()}"
+                            }
+                            Text(
+                                text = labelText,
+                                color = if (isSelected) Color(0xFFFFD60A) else Color.White,
+                                fontSize = if (isSelected) 11.sp else 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // PANEL LIQUID GLASS SHEET (Persis Referensi Gambar: KILAT, LIVE, ASPEK, TIMER, EKSPOSUR, FILTER)
+            // BOTTOM SHEET LIQUID GLASS (KILAT, LIVE, ASPEK, TIMER, EKSPOSUR, FILTER)
             AnimatedVisibility(
                 visible = showControlSheet,
                 enter = slideInVertically { it / 2 } + fadeIn(),
@@ -375,7 +597,6 @@ fun CameraScreen() {
                         .padding(vertical = 16.dp, horizontal = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Garis pegangan atas (handle bar)
                     Box(
                         modifier = Modifier
                             .width(36.dp)
@@ -386,7 +607,6 @@ fun CameraScreen() {
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Baris 1: KILAT, LIVE, ASPEK
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
@@ -408,8 +628,7 @@ fun CameraScreen() {
                             }
                         )
 
-                        // Tombol LIVE hanya muncul di mode FOTO
-                        if (currentMode == "FOTO") {
+                        if (currentMode == "PHOTO") {
                             GlassControlItem(
                                 icon = Icons.Rounded.MotionPhotosOn,
                                 label = "LIVE",
@@ -443,7 +662,6 @@ fun CameraScreen() {
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Baris 2: TIMER, EKSPOSUR, FILTER
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
@@ -476,13 +694,9 @@ fun CameraScreen() {
                         )
                     }
 
-                    // Sub-Menu Pilihan Saat Salah Satu Ikon Ditekan
                     if (activeSubControl == "ASPEK") {
                         Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             listOf("1:1", "3:4", "9:16", "FULL").forEach { ratio ->
                                 val selected = aspectRatioMode == ratio
                                 Text(
@@ -500,10 +714,7 @@ fun CameraScreen() {
                         }
                     } else if (activeSubControl == "TIMER") {
                         Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(20.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             listOf(0 to "MATI", 3 to "3 DETIK", 10 to "10 DETIK").forEach { (sec, text) ->
                                 val selected = timerSeconds == sec
                                 Text(
@@ -530,9 +741,7 @@ fun CameraScreen() {
                         )
                     } else if (activeSubControl == "FILTER") {
                         Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             listOf("ASLI", "CERAH", "HANGAT", "DRAMATIS").forEach { flt ->
                                 val selected = selectedFilter == flt
                                 Text(
@@ -550,29 +759,41 @@ fun CameraScreen() {
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 4. Bar Mode (VIDEO / FOTO) & Tombol Utama Bawah
+            // 4. Bar Mode (VIDEO / PHOTO) Kapsul Kaca & Shutter
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(26.dp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf("VIDEO", "FOTO").forEach { mode ->
+                    listOf("VIDEO", "PHOTO").forEach { mode ->
                         val active = currentMode == mode
-                        Text(
-                            text = mode,
-                            color = if (active) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.75f),
-                            fontSize = 13.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.clickable {
-                                if (!isRecording) {
-                                    currentMode = mode
-                                    activeSubControl = "NONE"
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (active) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .clickable {
+                                    if (!isRecording) {
+                                        currentMode = mode
+                                        activeSubControl = "NONE"
+                                    }
                                 }
-                            }
-                        )
+                        ) {
+                            Text(
+                                text = mode,
+                                color = if (active) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.8f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 
@@ -585,7 +806,7 @@ fun CameraScreen() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Kiri Bawah: Buka Langsung Google Photos
+                    // Kiri Bawah: Google Photos
                     Box(
                         modifier = Modifier
                             .size(48.dp)
@@ -612,7 +833,7 @@ fun CameraScreen() {
                         )
                     }
 
-                    // Tengah: Tombol Shutter Ikonik iPhone
+                    // Tengah: Shutter Putih Ganda Ikonik iPhone
                     val shutterScale by animateFloatAsState(
                         targetValue = if (isRecording) 0.82f else 1.0f,
                         label = "shutter"
@@ -621,7 +842,7 @@ fun CameraScreen() {
                         modifier = Modifier
                             .size(76.dp)
                             .border(4.dp, Color.White, CircleShape)
-                            .padding(6.dp)
+                            .padding(5.dp)
                             .scale(shutterScale)
                             .clip(if (isRecording) RoundedCornerShape(14.dp) else CircleShape)
                             .background(
@@ -629,7 +850,7 @@ fun CameraScreen() {
                                 else Color.White
                             )
                             .clickable {
-                                if (currentMode == "FOTO") {
+                                if (currentMode == "PHOTO") {
                                     if (timerSeconds > 0 && countdownRemaining == 0) {
                                         coroutineScope.launch {
                                             for (i in timerSeconds downTo 1) {
@@ -658,7 +879,7 @@ fun CameraScreen() {
                             }
                     )
 
-                    // Kanan Bawah: Putar Kamera Depan/Belakang
+                    // Kanan Bawah: Putar Kamera
                     Box(
                         modifier = Modifier
                             .size(48.dp)
