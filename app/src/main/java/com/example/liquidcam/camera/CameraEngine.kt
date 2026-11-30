@@ -39,32 +39,51 @@ class CameraEngine(private val context: Context) {
     private var wideCameraId: String? = null
     private var ultraWideCameraId: String? = null
     private var isCurrentlyUltraWide: Boolean = false
+    private var supportsNativeRatioZoom: Boolean = false
 
     init {
-        detectBackLenses()
+        detectAllBackLenses()
     }
 
     /**
-     * Memindai seluruh lensa fisik belakang untuk menemukan lensa Utama (1x) dan Ultrawide (0.5x/0.6x)
+     * Memindai kamera logis maupun fisik (termasuk sensor Ultrawide tersembunyi di Xiaomi/POCO)
      */
-    private fun detectBackLenses() {
+    private fun detectAllBackLenses() {
         try {
             val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val backLenses = mutableListOf<Pair<String, Float>>()
+            val lensFocalMap = mutableMapOf<String, Float>()
 
             for (id in manager.cameraIdList) {
                 val chars = manager.getCameraCharacteristics(id)
-                val facing = chars.get(CameraCharacteristics.LENS_FACING)
-                if (facing == CameraCharacteristics.LENS_FACING_BACK) {
-                    val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                    val minFocal = focalLengths?.minOrNull() ?: 4.0f
-                    backLenses.add(id to minFocal)
+                if (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
+                    val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                    val minFocal = focals?.minOrNull() ?: 4.0f
+                    lensFocalMap[id] = minFocal
+
+                    // Cek apakah kamera utama mendukung zoom < 1.0x secara native (Android 11+)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                        if (zoomRange != null && zoomRange.lower <= 0.7f) {
+                            supportsNativeRatioZoom = true
+                        }
+                    }
+
+                    // Pindai juga physicalCameraIds di dalam kamera logis
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        for (physId in chars.physicalCameraIds) {
+                            try {
+                                val physChars = manager.getCameraCharacteristics(physId)
+                                val physFocals = physChars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                                val physMin = physFocals?.minOrNull() ?: 4.0f
+                                lensFocalMap[physId] = physMin
+                            } catch (_: Exception) {}
+                        }
+                    }
                 }
             }
 
-            // Urutkan berdasarkan focal length terkecil (paling lebar)
-            val sorted = backLenses.sortedBy { it.second }
-            if (sorted.size >= 2 && sorted[0].second < sorted[1].second * 0.8f) {
+            val sorted = lensFocalMap.toList().sortedBy { it.second }
+            if (sorted.size >= 2 && sorted[0].second < sorted[1].second * 0.82f) {
                 ultraWideCameraId = sorted[0].first
                 wideCameraId = sorted[1].first
             } else if (sorted.isNotEmpty()) {
@@ -75,7 +94,9 @@ class CameraEngine(private val context: Context) {
         }
     }
 
-    fun hasPhysicalUltraWide(): Boolean = ultraWideCameraId != null
+    fun needsCameraRebindForUltraWide(): Boolean {
+        return !supportsNativeRatioZoom && (ultraWideCameraId != null)
+    }
 
     @OptIn(ExperimentalCamera2Interop::class)
     fun startCamera(
@@ -88,14 +109,15 @@ class CameraEngine(private val context: Context) {
         videoResolution: String = "2K",
         videoFps: Int = 60,
         flashMode: Int = ImageCapture.FLASH_MODE_AUTO,
-        exposureIndex: Int = 0
+        exposureIndex: Int = 0,
+        onCameraReady: () -> Unit = {}
     ) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        isCurrentlyUltraWide = useUltraWide && (lensFacing == CameraSelector.LENS_FACING_BACK)
+        val isFrontCamera = (lensFacing == CameraSelector.LENS_FACING_FRONT)
+        isCurrentlyUltraWide = !isFrontCamera && useUltraWide && needsCameraRebindForUltraWide()
 
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
-            val isFrontCamera = (lensFacing == CameraSelector.LENS_FACING_FRONT)
 
             val previewBuilder = Preview.Builder()
             val extPreview = Camera2Interop.Extender(previewBuilder)
@@ -171,20 +193,11 @@ class CameraEngine(private val context: Context) {
                 .build()
             videoCapture = VideoCapture.withOutput(recorder)
 
-            // Pilih lensa spesifik (Ultrawide ID jika user memilih 0.5x/0.6x)
             val cameraSelector = if (!isFrontCamera && isCurrentlyUltraWide && ultraWideCameraId != null) {
                 CameraSelector.Builder()
                     .addCameraFilter { cameras ->
                         cameras.filter {
                             Camera2CameraInfo.from(it).cameraId == ultraWideCameraId
-                        }.ifEmpty { cameras }
-                    }
-                    .build()
-            } else if (!isFrontCamera && wideCameraId != null) {
-                CameraSelector.Builder()
-                    .addCameraFilter { cameras ->
-                        cameras.filter {
-                            Camera2CameraInfo.from(it).cameraId == wideCameraId
                         }.ifEmpty { cameras }
                     }
                     .build()
@@ -206,7 +219,6 @@ class CameraEngine(private val context: Context) {
                 cameraControl = camera.cameraControl
                 cameraInfo = camera.cameraInfo
 
-                // Terapkan kecerahan default cerah ala iPhone
                 setExposure(exposureIndex, isFrontCamera)
 
                 if (isVideoMode && flashMode == ImageCapture.FLASH_MODE_ON) {
@@ -220,15 +232,14 @@ class CameraEngine(private val context: Context) {
                 } else {
                     livePhotoBuffer.stopBuffering()
                 }
+
+                onCameraReady()
             } catch (e: Exception) {
                 e.printStackTrace()
             }
         }, ContextCompat.getMainExecutor(context))
     }
 
-    /**
-     * Fokus sentuh (Tap-to-Focus) & kunci titik cahaya (AE Metering) persis seperti kotak kuning iPhone
-     */
     fun focusAndMeterAt(previewView: PreviewView, x: Float, y: Float) {
         val factory = previewView.meteringPointFactory
         val point = factory.createPoint(x, y)
@@ -246,9 +257,8 @@ class CameraEngine(private val context: Context) {
         val minZ = info.zoomState.value?.minZoomRatio ?: 1.0f
         val maxZ = info.zoomState.value?.maxZoomRatio ?: 10.0f
 
-        // Jika memakai lensa fisik Ultrawide terpisah, rasio 0.5x-0.9x dipetakan ke 1.0x-1.8x di sensor ultrawide
         val mappedZoom = if (isCurrentlyUltraWide && zoomRatio < 1.0f) {
-            (zoomRatio / 0.5f).coerceIn(minZ, maxZ)
+            (zoomRatio / 0.6f).coerceIn(minZ, maxZ)
         } else {
             zoomRatio.coerceIn(minZ, maxZ)
         }
