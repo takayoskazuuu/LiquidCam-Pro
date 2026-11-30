@@ -5,7 +5,6 @@ import android.provider.MediaStore
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -502,7 +501,7 @@ fun CameraScreen() {
                     .height(122.dp),
                 contentAlignment = Alignment.BottomCenter
             ) {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showZoomWheel && !showControlSheet && lensFacing == CameraSelector.LENS_FACING_BACK,
                     enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.92f),
                     exit = fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.92f)
@@ -629,7 +628,7 @@ fun CameraScreen() {
                     }
                 }
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = !showControlSheet && !showZoomWheel && lensFacing == CameraSelector.LENS_FACING_BACK,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(140))
@@ -850,7 +849,7 @@ fun CameraScreen() {
         }
 
         // 4. Floating Liquid Glass Bubble Panel
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = showControlSheet,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
