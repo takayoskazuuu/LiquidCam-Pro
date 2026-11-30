@@ -82,12 +82,8 @@ class CameraEngine(private val context: Context) {
         return !supportsNativeRatioZoom && (ultraWideCameraId != null)
     }
 
-    /**
-     * Mengaktifkan stabilizer super stabil (OIS + EIS + Preview/Video Stabilization)
-     * untuk Video maupun buffer Live Photo.
-     */
     @OptIn(ExperimentalCamera2Interop::class)
-    private fun applySuperStabilizer(extender: Camera2Interop.Extender<*>, isFrontCamera: Boolean) {
+    private fun <T> applySuperStabilizer(extender: Camera2Interop.Extender<T>, isFrontCamera: Boolean) {
         if (!isFrontCamera) {
             extender.setCaptureRequestOption(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
@@ -122,8 +118,7 @@ class CameraEngine(private val context: Context) {
             val cameraProvider = cameraProviderFuture.get()
 
             val previewBuilder = Preview.Builder()
-                .setPreviewStabilizationEnabled(true)
-            val extPreview = Camera2Interop.Extender(previewBuilder)
+            val extPreview = Camera2Interop.Extender<Preview.Builder>(previewBuilder)
             applySuperStabilizer(extPreview, isFrontCamera)
 
             if (isVideoMode && !isFrontCamera) {
@@ -154,7 +149,7 @@ class CameraEngine(private val context: Context) {
             val imageBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(flashMode)
-            val extImage = Camera2Interop.Extender(imageBuilder)
+            val extImage = Camera2Interop.Extender<ImageCapture.Builder>(imageBuilder)
             applySuperStabilizer(extImage, isFrontCamera)
             extImage.setCaptureRequestOption(
                 CaptureRequest.EDGE_MODE,
@@ -191,8 +186,7 @@ class CameraEngine(private val context: Context) {
                 .build()
 
             val videoBuilder = VideoCapture.Builder(recorder)
-                .setVideoStabilizationEnabled(true)
-            val extVideo = Camera2Interop.Extender(videoBuilder)
+            val extVideo = Camera2Interop.Extender<VideoCapture.Builder<Recorder>>(videoBuilder)
             applySuperStabilizer(extVideo, isFrontCamera)
             videoCapture = videoBuilder.build()
 
@@ -238,7 +232,6 @@ class CameraEngine(private val context: Context) {
                     cameraControl?.enableTorch(false)
                 }
 
-                // Buffer Live Photo memakai stream video yang sudah aktif dengan Video + OIS/EIS stabilizer
                 if (!isVideoMode && isLivePhotoEnabled) {
                     livePhotoBuffer.startBuffering(videoCapture)
                 } else {
@@ -269,7 +262,6 @@ class CameraEngine(private val context: Context) {
         val minZ = info.zoomState.value?.minZoomRatio ?: 1.0f
         val maxZ = info.zoomState.value?.maxZoomRatio ?: 10.0f
 
-        // Sedikit margin zoom (+4% saat >= 1x) membantu meredam getaran mikro pada Live Photo & Video
         val baseRatio = if (isCurrentlyUltraWide && zoomRatio < 1.0f) {
             (zoomRatio / 0.6f).coerceIn(minZ, maxZ)
         } else {
