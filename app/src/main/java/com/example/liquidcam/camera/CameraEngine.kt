@@ -82,6 +82,24 @@ class CameraEngine(private val context: Context) {
         return !supportsNativeRatioZoom && (ultraWideCameraId != null)
     }
 
+    /**
+     * Mengaktifkan stabilizer super stabil (OIS + EIS + Preview/Video Stabilization)
+     * untuk Video maupun buffer Live Photo.
+     */
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applySuperStabilizer(extender: Camera2Interop.Extender<*>, isFrontCamera: Boolean) {
+        if (!isFrontCamera) {
+            extender.setCaptureRequestOption(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+            )
+        }
+        extender.setCaptureRequestOption(
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+        )
+    }
+
     @OptIn(ExperimentalCamera2Interop::class)
     fun startCamera(
         lifecycleOwner: LifecycleOwner,
@@ -104,20 +122,10 @@ class CameraEngine(private val context: Context) {
             val cameraProvider = cameraProviderFuture.get()
 
             val previewBuilder = Preview.Builder()
+                .setPreviewStabilizationEnabled(true)
             val extPreview = Camera2Interop.Extender(previewBuilder)
+            applySuperStabilizer(extPreview, isFrontCamera)
 
-            if (!isFrontCamera) {
-                extPreview.setCaptureRequestOption(
-                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-                )
-                extPreview.setCaptureRequestOption(
-                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-                )
-            }
-
-            // Kunci FPS hanya saat mode VIDEO pada kamera belakang; biarkan kamera depan menyerap cahaya penuh
             if (isVideoMode && !isFrontCamera) {
                 val minFps = if (videoFps >= 60) 60 else 30
                 extPreview.setCaptureRequestOption(
@@ -147,6 +155,7 @@ class CameraEngine(private val context: Context) {
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setFlashMode(flashMode)
             val extImage = Camera2Interop.Extender(imageBuilder)
+            applySuperStabilizer(extImage, isFrontCamera)
             extImage.setCaptureRequestOption(
                 CaptureRequest.EDGE_MODE,
                 CaptureRequest.EDGE_MODE_HIGH_QUALITY
@@ -180,7 +189,12 @@ class CameraEngine(private val context: Context) {
             val recorder = Recorder.Builder()
                 .setQualitySelector(qualitySelector)
                 .build()
-            videoCapture = VideoCapture.withOutput(recorder)
+
+            val videoBuilder = VideoCapture.Builder(recorder)
+                .setVideoStabilizationEnabled(true)
+            val extVideo = Camera2Interop.Extender(videoBuilder)
+            applySuperStabilizer(extVideo, isFrontCamera)
+            videoCapture = videoBuilder.build()
 
             val cameraSelector = if (!isFrontCamera && isCurrentlyUltraWide && ultraWideCameraId != null) {
                 CameraSelector.Builder()
@@ -216,7 +230,6 @@ class CameraEngine(private val context: Context) {
                 cameraControl = camera.cameraControl
                 cameraInfo = camera.cameraInfo
 
-                // Terapkan eksposur cerah otomatis (lebih tinggi pada kamera depan agar wajah terang & jelas)
                 setExposure(exposureIndex, isFrontCamera)
 
                 if (isVideoMode && flashMode == ImageCapture.FLASH_MODE_ON) {
@@ -225,6 +238,7 @@ class CameraEngine(private val context: Context) {
                     cameraControl?.enableTorch(false)
                 }
 
+                // Buffer Live Photo memakai stream video yang sudah aktif dengan Video + OIS/EIS stabilizer
                 if (!isVideoMode && isLivePhotoEnabled) {
                     livePhotoBuffer.startBuffering(videoCapture)
                 } else {
@@ -255,17 +269,17 @@ class CameraEngine(private val context: Context) {
         val minZ = info.zoomState.value?.minZoomRatio ?: 1.0f
         val maxZ = info.zoomState.value?.maxZoomRatio ?: 10.0f
 
-        val mappedZoom = if (isCurrentlyUltraWide && zoomRatio < 1.0f) {
+        // Sedikit margin zoom (+4% saat >= 1x) membantu meredam getaran mikro pada Live Photo & Video
+        val baseRatio = if (isCurrentlyUltraWide && zoomRatio < 1.0f) {
             (zoomRatio / 0.6f).coerceIn(minZ, maxZ)
         } else {
-            zoomRatio.coerceIn(minZ, maxZ)
+            (zoomRatio * 1.04f).coerceIn(minZ, maxZ)
         }
-        cameraControl?.setZoomRatio(mappedZoom)
+        cameraControl?.setZoomRatio(baseRatio)
     }
 
     fun setExposure(index: Int, isFrontCamera: Boolean = false) {
         val range = cameraInfo?.exposureState?.exposureCompensationRange ?: return
-        // Kamera depan diberi boost +4 EV agar tidak gelap; kamera belakang +2 EV
         val baseBoost = if (isFrontCamera) 4 else 2
         val target = (index + baseBoost).coerceIn(range.lower, range.upper)
         cameraControl?.setExposureCompensationIndex(target)
@@ -298,7 +312,7 @@ class CameraEngine(private val context: Context) {
                             onSaved()
                             Toast.makeText(
                                 context,
-                                if (hasMotion) "Live Photo HD Cerah Tersimpan" else "Foto HD Cerah Tersimpan",
+                                if (hasMotion) "Live Photo Super Stabil Tersimpan" else "Foto HD Cerah Tersimpan",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -378,7 +392,7 @@ class CameraEngine(private val context: Context) {
                     onStateChanged(true)
                 } else if (recordEvent is VideoRecordEvent.Finalize) {
                     onStateChanged(false)
-                    Toast.makeText(context, "Video Stabil Tersimpan", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Video Super Stabil Tersimpan", Toast.LENGTH_SHORT).show()
                 }
             }
     }
