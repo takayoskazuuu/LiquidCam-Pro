@@ -62,7 +62,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -79,7 +78,7 @@ fun CameraScreen() {
     var isLivePhotoOn by remember { mutableStateOf(true) }
     var isRecording by remember { mutableStateOf(false) }
 
-    // Zoom 0.6x - 10.0x dengan pergerakan garis roda mekanik nyata
+    // Zoom 0.6x - 10.0x
     var targetZoom by remember { mutableFloatStateOf(1.0f) }
     var showZoomWheel by remember { mutableStateOf(false) }
     var zoomHideTrigger by remember { mutableIntStateOf(0) }
@@ -106,7 +105,7 @@ fun CameraScreen() {
     var sunOffsetY by remember { mutableFloatStateOf(0f) }
 
     // Pengaturan iPhone Style
-    var aspectRatioMode by remember { mutableStateOf("3:4") }
+    var aspectRatioMode by remember { mutableStateOf("FULL") } // FULL | 9:16 | 3:4 | 1:1
     var flashMode by remember { mutableIntStateOf(ImageCapture.FLASH_MODE_AUTO) }
     var timerSeconds by remember { mutableIntStateOf(0) }
     var countdownRemaining by remember { mutableIntStateOf(0) }
@@ -189,7 +188,7 @@ fun CameraScreen() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color(0xFF0A0A0D))
             .pointerInput(Unit) {
                 detectTransformGestures { _, _, zoomChange, _ ->
                     if (!showControlSheet) {
@@ -201,7 +200,7 @@ fun CameraScreen() {
                 }
             }
     ) {
-        // 1. Viewfinder Kamera + Grid 3x3 + Tap-to-Focus
+        // 1. Viewfinder Fullscreen Mewah + Grid 3x3 + Tap-to-Focus
         Box(
             modifier = viewfinderModifier
                 .align(Alignment.Center)
@@ -236,9 +235,10 @@ fun CameraScreen() {
                 modifier = Modifier.fillMaxSize()
             )
 
+            // Garis Grid 3x3 Halus
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val stroke = 0.8.dp.toPx()
-                val gridColor = Color.White.copy(alpha = 0.26f)
+                val gridColor = Color.White.copy(alpha = 0.24f)
                 val w = size.width
                 val h = size.height
 
@@ -248,6 +248,7 @@ fun CameraScreen() {
                 drawLine(gridColor, Offset(0f, h * 2f / 3f), Offset(w, h * 2f / 3f), stroke)
             }
 
+            // Kotak Fokus Kuning + Slider Matahari Vertikal
             if (showFocusBox && focusPoint != null && !showControlSheet) {
                 val pt = focusPoint!!
                 val boxSizePx = with(density) { 78.dp.toPx() }
@@ -286,7 +287,7 @@ fun CameraScreen() {
                                 modifier = Modifier
                                     .width(1.2.dp)
                                     .fillMaxHeight()
-                                    .background(Color(0xFFFFD60A).copy(alpha = 0.75f))
+                                    .background(Color(0xFFFFD60A).copy(alpha = 0.78f))
                             )
                             Icon(
                                 imageVector = Icons.Rounded.WbSunny,
@@ -301,6 +302,39 @@ fun CameraScreen() {
                 }
             }
         }
+
+        // Tepi Transparan Blur Mewah Pembatas Atas & Bawah (Menggantikan Kotak Hitam Kaku)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(126.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.14f),
+                            Color(0xFF14141A).copy(alpha = 0.42f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(215.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color(0xFF14141A).copy(alpha = 0.48f),
+                            Color.White.copy(alpha = 0.12f)
+                        )
+                    )
+                )
+        )
 
         // Lapisan Tap Area kosong untuk menutup menu Liquid Glass saat disentuh
         if (showControlSheet) {
@@ -337,10 +371,9 @@ fun CameraScreen() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Bubble Kilat / Flash
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .liquidBubble(isHighlighted = flashMode == ImageCapture.FLASH_MODE_ON)
                     .clickable {
                         flashMode = when (flashMode) {
@@ -359,16 +392,15 @@ fun CameraScreen() {
                     },
                     contentDescription = "Flash",
                     tint = if (flashMode == ImageCapture.FLASH_MODE_ON) Color.Black else Color.White,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
 
-            // Bubble Tengah Mengambang
             if (currentMode == "PHOTO") {
                 Row(
                     modifier = Modifier
                         .liquidBubble(cornerRadius = 50.dp)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -385,7 +417,7 @@ fun CameraScreen() {
                         modifier = Modifier
                             .width(1.dp)
                             .height(14.dp)
-                            .background(Color.White.copy(alpha = 0.25f))
+                            .background(Color.White.copy(alpha = 0.28f))
                     )
 
                     Text(
@@ -436,10 +468,9 @@ fun CameraScreen() {
                 }
             }
 
-            // Bubble Menu (...) Mengambang
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .liquidBubble(isHighlighted = showControlSheet)
                     .clickable {
                         showControlSheet = !showControlSheet
@@ -460,7 +491,7 @@ fun CameraScreen() {
             }
         }
 
-        // 3. Area Kontrol Bawah (Fixed Position - Tidak Meloncat Saat Menu Dibuka/Tutup)
+        // 3. Kontrol Bawah (Roda Zoom Melengkung + Bubble Zoom + Shutter + VIDEO/PHOTO)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -468,15 +499,13 @@ fun CameraScreen() {
                 .padding(bottom = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Slot Tinggi Tetap (122.dp) untuk Roda Dial Zoom ATAU Pill Bubble Zoom
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(122.dp),
                 contentAlignment = Alignment.BottomCenter
             ) {
-                // A. RODA DIAL ZOOM MELENGKUNG (Garis bergerak mengikuti zoom & mentok di 0.6x dan 10x)
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = showZoomWheel && !showControlSheet && lensFacing == CameraSelector.LENS_FACING_BACK,
                     enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.92f),
                     exit = fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.92f)
@@ -488,7 +517,6 @@ fun CameraScreen() {
                                 detectDragGestures { change, dragAmount ->
                                     change.consume()
                                     zoomHideTrigger++
-                                    // Skala logaritmik agar geseran dari 0.6x-2x halus & 2x-10x responsif
                                     val factor = 1f - (dragAmount.x * 0.0045f)
                                     targetZoom = (targetZoom * factor).coerceIn(0.6f, 10.0f)
                                 }
@@ -500,12 +528,11 @@ fun CameraScreen() {
                             val radius = size.width * 0.56f
                             val centerY = radius + 12.dp.toPx()
 
-                            // Latar Lingkaran Kaca Frosted Liquid Glass
                             drawCircle(
                                 brush = Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0xFF222228).copy(alpha = 0.72f),
-                                        Color(0xFF0C0C0E).copy(alpha = 0.90f)
+                                        Color.White.copy(alpha = 0.22f),
+                                        Color(0xFF14141A).copy(alpha = 0.72f)
                                     ),
                                     startY = 8.dp.toPx(),
                                     endY = size.height
@@ -514,11 +541,10 @@ fun CameraScreen() {
                                 center = Offset(centerX, centerY)
                             )
 
-                            // Kilau Tepi Kaca Atas
                             drawCircle(
                                 brush = Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.White.copy(alpha = 0.55f),
+                                        Color.White.copy(alpha = 0.65f),
                                         Color.Transparent
                                     ),
                                     startY = 8.dp.toPx(),
@@ -529,21 +555,17 @@ fun CameraScreen() {
                                 style = Stroke(width = 1.2.dp.toPx())
                             )
 
-                            // Pemetaan Logaritmik Nyata: 0.6x -> 0.0f, 10.0x -> 1.0f
-                            // Saat targetZoom = 0.6f, garis paling kiri tepat berada di jarum kuning (mentok kiri)
-                            // Saat targetZoom = 10.0f, garis paling kanan tepat berada di jarum kuning (mentok kanan)
                             val minLog = ln(0.6)
                             val maxLog = ln(10.0)
                             val currentProgress = ((ln(targetZoom.toDouble()) - minLog) / (maxLog - minLog)).toFloat()
 
                             val totalTicks = 48
-                            val totalSpanDegrees = 88f // Rentang sudut penuh dari 0.6x sampai 10.0x
+                            val totalSpanDegrees = 88f
 
                             for (tickIndex in 0..totalTicks) {
                                 val tickProgress = tickIndex.toFloat() / totalTicks.toFloat()
                                 val angleDeg = 270f + (tickProgress - currentProgress) * totalSpanDegrees
 
-                                // Hanya gambar garis yang masuk dalam lengkungan busur yang terlihat
                                 if (angleDeg in 222f..318f) {
                                     val angleRad = Math.toRadians(angleDeg.toDouble())
                                     val isMajor = (tickIndex % 8 == 0)
@@ -559,7 +581,7 @@ fun CameraScreen() {
                                         centerY + (outerR * sin(angleRad)).toFloat()
                                     )
                                     drawLine(
-                                        color = Color.White.copy(alpha = if (isMajor) 0.85f else 0.35f),
+                                        color = Color.White.copy(alpha = if (isMajor) 0.88f else 0.36f),
                                         start = start,
                                         end = end,
                                         strokeWidth = if (isMajor) 1.6.dp.toPx() else 1.dp.toPx(),
@@ -568,7 +590,6 @@ fun CameraScreen() {
                                 }
                             }
 
-                            // Jarum Indikator Kuning Tetap di Puncak Tengah (270 derajat)
                             drawLine(
                                 color = Color(0xFFFFD60A),
                                 start = Offset(centerX, centerY - radius + 4.dp.toPx()),
@@ -578,7 +599,6 @@ fun CameraScreen() {
                             )
                         }
 
-                        // Angka Zoom Kuning Aktif & Pilihan Lensa
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(bottom = 12.dp)
@@ -612,8 +632,7 @@ fun CameraScreen() {
                     }
                 }
 
-                // B. PILL BUBBLE ZOOM CEPAT (0,6 | 1x | 2 | 5) - Fade di tempat tanpa meloncat
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = !showControlSheet && !showZoomWheel && lensFacing == CameraSelector.LENS_FACING_BACK,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(140))
@@ -647,7 +666,7 @@ fun CameraScreen() {
                                     .size(if (isSelected) 36.dp else 30.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (isSelected) Color.Black.copy(alpha = 0.78f)
+                                        if (isSelected) Color.Black.copy(alpha = 0.65f)
                                         else Color.Transparent
                                     )
                                     .border(
@@ -682,7 +701,6 @@ fun CameraScreen() {
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 4. Bar Shutter Utama & Mode Switcher (Tetap di posisinya)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -697,7 +715,7 @@ fun CameraScreen() {
                     // Kiri: Bubble Galeri Google Photos
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(50.dp)
                             .liquidBubble()
                             .clickable {
                                 val googlePhotosIntent = context.packageManager
@@ -719,16 +737,17 @@ fun CameraScreen() {
                         )
                     }
 
-                    // Tengah: Tombol Bulat Shutter Utama iPhone
+                    // Tengah: Tombol Shutter Liquid Glass Ring + Inti Putih/Merah
                     val shutterScale by animateFloatAsState(
                         targetValue = if (isRecording) 0.82f else 1.0f,
                         label = "shutter"
                     )
                     Box(
                         modifier = Modifier
-                            .size(76.dp)
-                            .border(4.dp, Color.White, CircleShape)
-                            .padding(5.dp)
+                            .size(78.dp)
+                            .liquidBubble(cornerRadius = 50.dp)
+                            .border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                            .padding(7.dp)
                             .scale(shutterScale)
                             .clip(if (isRecording) RoundedCornerShape(14.dp) else CircleShape)
                             .background(
@@ -769,10 +788,10 @@ fun CameraScreen() {
                             }
                     )
 
-                    // Kanan: Bubble Putar Kamera Depan/Belakang
+                    // Kanan: Bubble Putar Kamera
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(50.dp)
                             .liquidBubble()
                             .clickable {
                                 if (!isRecording) {
@@ -795,11 +814,11 @@ fun CameraScreen() {
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Kapsul Bubble Liquid Glass [ VIDEO | PHOTO ] di Bawah Tombol Shutter
+                // Kapsul Bubble Liquid Glass [ VIDEO | PHOTO ]
                 Row(
                     modifier = Modifier
                         .liquidBubble(cornerRadius = 50.dp)
-                        .padding(horizontal = 5.dp, vertical = 4.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                         .pointerInput(Unit) {
                             detectHorizontalDragGestures { _, dragAmount ->
                                 if (!isRecording) {
@@ -816,7 +835,7 @@ fun CameraScreen() {
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (active) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+                                .background(if (active) Color.White.copy(alpha = 0.24f) else Color.Transparent)
                                 .padding(horizontal = 18.dp, vertical = 6.dp)
                                 .clickable {
                                     if (!isRecording) {
@@ -827,7 +846,7 @@ fun CameraScreen() {
                         ) {
                             Text(
                                 text = mode,
-                                color = if (active) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.82f),
+                                color = if (active) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.85f),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -837,7 +856,7 @@ fun CameraScreen() {
             }
         }
 
-        // 5. FLOATING LIQUID GLASS BUBBLE PANEL (Mengambang di Atas Layar Tanpa Menggeser Layout)
+        // 4. Floating Liquid Glass Bubble Panel
         AnimatedVisibility(
             visible = showControlSheet,
             modifier = Modifier
@@ -858,11 +877,10 @@ fun CameraScreen() {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlass(cornerRadius = 32.dp, alpha = 0.20f)
+                    .liquidGlass(cornerRadius = 32.dp, alpha = 0.16f)
                     .padding(vertical = 18.dp, horizontal = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Indikator Pill Kaca Atas
                 Box(
                     modifier = Modifier
                         .width(38.dp)
@@ -962,8 +980,8 @@ fun CameraScreen() {
 
                 if (activeSubControl == "ASPEK") {
                     Spacer(modifier = Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        listOf("1:1", "3:4", "9:16", "FULL").forEach { ratio ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf("FULL", "9:16", "3:4", "1:1").forEach { ratio ->
                             val selected = aspectRatioMode == ratio
                             Text(
                                 text = ratio,
@@ -972,7 +990,7 @@ fun CameraScreen() {
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .liquidBubble(cornerRadius = 16.dp, isHighlighted = selected)
-                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                                    .padding(horizontal = 13.dp, vertical = 7.dp)
                                     .clickable { aspectRatioMode = ratio }
                             )
                         }
