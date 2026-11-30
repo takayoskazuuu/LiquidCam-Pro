@@ -66,7 +66,8 @@ fun CameraScreen() {
             lifecycleOwner = lifecycleOwner,
             previewView = previewView,
             lensFacing = lensFacing,
-            isLivePhotoEnabled = (currentMode == "FOTO" && isLivePhotoOn)
+            isLivePhotoEnabled = (currentMode == "FOTO" && isLivePhotoOn),
+            isVideoMode = (currentMode == "VIDEO")
         )
     }
 
@@ -98,26 +99,28 @@ fun CameraScreen() {
             horizontalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             Row(
-                modifier = Modifier.clickable { isLivePhotoOn = !isLivePhotoOn },
+                modifier = Modifier.clickable {
+                    if (!isRecording) isLivePhotoOn = !isLivePhotoOn
+                },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MotionPhotosOn,
                     contentDescription = "Live Photo",
-                    tint = if (isLivePhotoOn) Color(0xFFFFD60A) else Color.White,
+                    tint = if (isLivePhotoOn && currentMode == "FOTO") Color(0xFFFFD60A) else Color.White,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = if (isLivePhotoOn) "LIVE" else "OFF",
-                    color = if (isLivePhotoOn) Color(0xFFFFD60A) else Color.White,
+                    text = if (isLivePhotoOn && currentMode == "FOTO") "LIVE" else "OFF",
+                    color = if (isLivePhotoOn && currentMode == "FOTO") Color(0xFFFFD60A) else Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
 
             Text(
-                text = "2K • 120FPS",
+                text = if (currentMode == "VIDEO") "2K • 120FPS" else "HD • HDR",
                 color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
