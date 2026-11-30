@@ -19,6 +19,7 @@ import androidx.camera.video.*
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -37,7 +38,7 @@ class CameraEngine(private val context: Context) {
         previewView: PreviewView,
         lensFacing: Int = CameraSelector.LENS_FACING_BACK,
         isLivePhotoEnabled: Boolean = true,
-        isHighFps: Boolean = true
+        isVideoMode: Boolean = false
     ) {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
 
@@ -46,6 +47,8 @@ class CameraEngine(private val context: Context) {
 
             val previewBuilder = Preview.Builder()
             val extPreview = Camera2Interop.Extender(previewBuilder)
+
+            // Stabilizer Optik & Elektronik selalu aktif
             extPreview.setCaptureRequestOption(
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                 CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
@@ -54,10 +57,17 @@ class CameraEngine(private val context: Context) {
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
             )
-            if (isHighFps) {
+
+            // 120fps HANYA dikunci di mode VIDEO agar mode FOTO tidak gelap/berbintik di dalam ruangan
+            if (isVideoMode) {
                 extPreview.setCaptureRequestOption(
                     CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                     Range(60, 120)
+                )
+            } else {
+                extPreview.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
                 )
             }
 
@@ -65,6 +75,7 @@ class CameraEngine(private val context: Context) {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
 
+            // ImageCapture HD dengan Noise Reduction & Edge Sharpening maksimal
             val imageBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             val extImage = Camera2Interop.Extender(imageBuilder)
@@ -78,10 +89,16 @@ class CameraEngine(private val context: Context) {
             )
             imageCapture = imageBuilder.build()
 
-            val qualitySelector = QualitySelector.fromOrderedList(
-                listOf(Quality.UHD, Quality.FHD, Quality.HD),
-                FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)
-            )
+            // VideoCapture: gunakan HD (720p) untuk buffer Live Photo agar ringan, UHD/FHD untuk Video utama
+            val qualitySelector = if (isVideoMode) {
+                QualitySelector.fromOrderedList(
+                    listOf(Quality.UHD, Quality.FHD, Quality.HD),
+                    FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)
+                )
+            } else {
+                QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
+            }
+
             val recorder = Recorder.Builder()
                 .setQualitySelector(qualitySelector)
                 .build()
@@ -103,12 +120,7 @@ class CameraEngine(private val context: Context) {
                 cameraControl = camera.cameraControl
                 cameraInfo = camera.cameraInfo
 
-                val evRange = camera.cameraInfo.exposureState.exposureCompensationRange
-                if (evRange.contains(1)) {
-                    cameraControl?.setExposureCompensationIndex(1)
-                }
-
-                if (isLivePhotoEnabled) {
+                if (!isVideoMode && isLivePhotoEnabled) {
                     livePhotoBuffer.startBuffering(videoCapture)
                 } else {
                     livePhotoBuffer.stopBuffering()
@@ -129,28 +141,33 @@ class CameraEngine(private val context: Context) {
         val imageCapture = imageCapture ?: return
         val baseName = "IPCAM_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())}"
 
-        if (isLivePhotoOn) {
-            livePhotoBuffer.captureLiveClip(baseName)
-        }
-
         imageCapture.takePicture(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
                     val bitmap = imageProxyToBitmap(image)
                     val gradedBitmap = ColorGradingProcessor.applyIphoneTone(bitmap)
-                    saveBitmapToGallery(gradedBitmap, baseName)
                     image.close()
 
+                    val jpegStream = ByteArrayOutputStream()
+                    gradedBitmap.compress(Bitmap.CompressFormat.JPEG, 96, jpegStream)
+                    val jpegBytes = jpegStream.toByteArray()
+
                     if (isLivePhotoOn) {
-                        livePhotoBuffer.startBuffering(videoCapture)
+                        livePhotoBuffer.saveAsMotionPhoto(jpegBytes, baseName) { hasMotion ->
+                            livePhotoBuffer.startBuffering(videoCapture)
+                            onSaved()
+                            Toast.makeText(
+                                context,
+                                if (hasMotion) "Live Photo Tersimpan (Tahan di Galeri)" else "Foto HD Tersimpan",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } else {
+                        saveStandardJpeg(jpegBytes, baseName)
+                        onSaved()
+                        Toast.makeText(context, "Foto HD Tersimpan", Toast.LENGTH_SHORT).show()
                     }
-                    onSaved()
-                    Toast.makeText(
-                        context,
-                        if (isLivePhotoOn) "Live Photo HD Tersimpan" else "Foto HD Tersimpan",
-                        Toast.LENGTH_SHORT
-                    ).show()
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -160,19 +177,7 @@ class CameraEngine(private val context: Context) {
         )
     }
 
-    private fun imageProxyToBitmap(image: ImageProxy): Bitmap {
-        val buffer = image.planes[0].buffer
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
-        val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-
-        val matrix = Matrix().apply {
-            postRotate(image.imageInfo.rotationDegrees.toFloat())
-        }
-        return Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
-    }
-
-    private fun saveBitmapToGallery(bitmap: Bitmap, fileName: String) {
+    private fun saveStandardJpeg(jpegBytes: ByteArray, fileName: String) {
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -180,17 +185,21 @@ class CameraEngine(private val context: Context) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/LiquidCam")
             }
         }
-
-        val uri = context.contentResolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            contentValues
-        )
-
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
         uri?.let {
-            context.contentResolver.openOutputStream(it)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 96, out)
-            }
+            context.contentResolver.openOutputStream(it)?.use { out -> out.write(jpegBytes) }
         }
+    }
+
+    private fun imageProxyToBitmap(image: ImageProxy): Bitmap {
+        val buffer = image.planes[0].buffer
+        val bytes = ByteArray(buffer.remaining())
+        buffer.get(bytes)
+        val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val matrix = Matrix().apply {
+            postRotate(image.imageInfo.rotationDegrees.toFloat())
+        }
+        return Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
     }
 
     fun toggleVideoRecording(onStateChanged: (Boolean) -> Unit) {
