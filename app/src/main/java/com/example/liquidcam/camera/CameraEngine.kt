@@ -13,7 +13,7 @@ import android.provider.MediaStore
 import android.util.Range
 import android.widget.Toast
 import androidx.annotation.OptIn
-import androidx.camera.camera2.interop.Camera2CameraFilter
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
@@ -66,7 +66,6 @@ class CameraEngine(private val context: Context) {
                 }
             }
 
-            // Urutkan semua ID kamera belakang dari focal length terkecil (paling lebar)
             val sorted = lensFocalMap.toList().sortedBy { it.second }
             if (sorted.size >= 2 && sorted[0].second < sorted[1].second * 0.85f) {
                 ultraWideCameraId = sorted[0].first
@@ -178,17 +177,20 @@ class CameraEngine(private val context: Context) {
                 .build()
             videoCapture = VideoCapture.withOutput(recorder)
 
-            // Gunakan Camera2CameraFilter tanpa LENS_FACING agar kamera fisik Ultrawide terpisah bisa dibuka
             val cameraSelector = if (!isFrontCamera && isCurrentlyUltraWide && ultraWideCameraId != null) {
                 CameraSelector.Builder()
-                    .addCameraFilter(Camera2CameraFilter { cameraInfos ->
-                        cameraInfos.filter { it.cameraId == ultraWideCameraId }.ifEmpty { cameraInfos }
+                    .addCameraFilter(CameraFilter { cameraInfos ->
+                        cameraInfos.filter {
+                            Camera2CameraInfo.from(it).cameraId == ultraWideCameraId
+                        }.ifEmpty { cameraInfos }
                     })
                     .build()
             } else if (!isFrontCamera && wideCameraId != null) {
                 CameraSelector.Builder()
-                    .addCameraFilter(Camera2CameraFilter { cameraInfos ->
-                        cameraInfos.filter { it.cameraId == wideCameraId }.ifEmpty { cameraInfos }
+                    .addCameraFilter(CameraFilter { cameraInfos ->
+                        cameraInfos.filter {
+                            Camera2CameraInfo.from(it).cameraId == wideCameraId
+                        }.ifEmpty { cameraInfos }
                     })
                     .build()
             } else {
